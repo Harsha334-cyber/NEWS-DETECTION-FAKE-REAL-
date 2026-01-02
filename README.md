@@ -32,3 +32,6 @@ to start detecting fake news articles.
 
 Author:
 DATA BROS TEAM
+-------------------------------------------------------------------
+LIVE SERVER:https://news-detection-fake-real.onrender.com
+-------------------------------------------------------------------
