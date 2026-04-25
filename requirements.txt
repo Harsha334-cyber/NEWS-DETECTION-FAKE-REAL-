@@ -7,3 +7,6 @@ nltk
 scipy
 pandas
 SpeechRecognition
+plotly
+google-generativeai
+wikipedia

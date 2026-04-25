@@ -6,6 +6,10 @@ from textblob import TextBlob
 from scipy.special import expit
 import nltk
 import speech_recognition as sr
+import plotly.graph_objects as go
+import google.generativeai as genai
+import wikipedia
+import os
 
 # Ensure necessary NLTK data is downloaded
 try:
@@ -22,7 +26,7 @@ st.set_page_config(
     page_title="Advanced Fake News Detection",
     page_icon="🛡️",
     layout="wide",
-    initial_sidebar_state="collapsed"
+    initial_sidebar_state="expanded"
 )
 
 # --- Custom CSS for Premium UI ---
@@ -95,7 +99,7 @@ st.markdown("""
     .metric-container {
         background: rgba(15, 23, 42, 0.6);
         border-radius: 0.75rem;
-        padding: 1rem;
+        padding: 1.5rem;
         border: 1px solid rgba(255,255,255,0.05);
         margin-top: 1rem;
     }
@@ -147,8 +151,31 @@ st.markdown("""
     .stTabs [aria-selected="true"] {
         color: #38bdf8 !important;
     }
+    
+    /* Sidebar Styling */
+    [data-testid="stSidebar"] {
+        background-color: #0f172a !important;
+        border-right: 1px solid rgba(255, 255, 255, 0.1);
+    }
 </style>
 """, unsafe_allow_html=True)
+
+# --- Sidebar ---
+with st.sidebar:
+    st.markdown("## ⚙️ Advanced Settings")
+    st.markdown("Enhance model performance with external APIs.")
+    
+    st.markdown("### Deep Fact-Check (LLM)")
+    gemini_api_key = st.text_input("Gemini API Key (Optional)", type="password", placeholder="AIzaSy...")
+    if gemini_api_key:
+        genai.configure(api_key=gemini_api_key)
+        st.success("Gemini API Configured!")
+        
+    st.markdown("### Web Context Search")
+    use_wikipedia = st.checkbox("Enable Wikipedia Cross-Reference", value=True)
+    
+    st.markdown("---")
+    st.info("💡 **Tip:** Using the Gemini API significantly improves detection accuracy by analyzing the logical consistency of the text.")
 
 # --- Header ---
 st.markdown("""
@@ -158,18 +185,14 @@ st.markdown("""
 </div>
 """, unsafe_allow_html=True)
 
-import os
-
 # --- Load Model & Vectorizer ---
 @st.cache_resource
 def load_models():
     try:
         if os.path.exists("advanced_fake_news_model.pkl"):
-            # Load the new advanced pipeline
             model = joblib.load("advanced_fake_news_model.pkl")
             return model, None
         else:
-            # Fallback to the legacy models
             model = joblib.load("fake_news_svm_model.pkl")
             vectorizer = joblib.load("tfidf_vectorizer.pkl")
             return model, vectorizer
@@ -240,6 +263,51 @@ with col2:
     </div>
     """, unsafe_allow_html=True)
 
+# --- Helper Functions ---
+def get_gauge_chart(confidence_pct, prediction):
+    color = "#10b981" if prediction == 1 else "#ef4444"
+    title = "Authenticity Score" if prediction == 1 else "Fake Probability"
+    
+    fig = go.Figure(go.Indicator(
+        mode = "gauge+number",
+        value = confidence_pct,
+        domain = {'x': [0, 1], 'y': [0, 1]},
+        title = {'text': title, 'font': {'size': 24, 'color': 'white'}},
+        gauge = {
+            'axis': {'range': [0, 100], 'tickwidth': 1, 'tickcolor': "white"},
+            'bar': {'color': color},
+            'bgcolor': "rgba(0,0,0,0)",
+            'borderwidth': 2,
+            'bordercolor': "gray",
+            'steps': [
+                {'range': [0, 50], 'color': "rgba(255, 255, 255, 0.1)"},
+                {'range': [50, 100], 'color': "rgba(255, 255, 255, 0.2)"}
+            ],
+        }
+    ))
+    fig.update_layout(
+        paper_bgcolor="rgba(0,0,0,0)",
+        plot_bgcolor="rgba(0,0,0,0)",
+        font={'color': "white", 'family': "Inter"},
+        height=300,
+        margin=dict(l=20, r=20, t=50, b=20)
+    )
+    return fig
+
+def fact_check_with_gemini(text):
+    try:
+        model = genai.GenerativeModel('gemini-1.5-flash')
+        prompt = f"""
+        You are an expert fact-checker. Analyze the following text and determine if it is likely to be real news or fake news/misinformation.
+        Provide a concise breakdown of your reasoning (max 3 bullet points), looking for sensationalism, unverified claims, or logical fallacies.
+        
+        Text: "{text}"
+        """
+        response = model.generate_content(prompt)
+        return response.text
+    except Exception as e:
+        return f"Error during Gemini analysis: {str(e)}"
+
 # --- Analysis Logic ---
 if analyze_btn:
     if not news_text.strip():
@@ -252,7 +320,6 @@ if analyze_btn:
             
             # 1. Transform & Predict
             if vectorizer:
-                # Legacy method
                 transformed_text = vectorizer.transform([news_text])
                 prediction = model.predict(transformed_text)[0]
                 
@@ -263,7 +330,6 @@ if analyze_btn:
                 else:
                     confidence = 0.95
             else:
-                # New advanced pipeline method
                 prediction = model.predict([news_text])[0]
                 
                 if hasattr(model, 'predict_proba'):
@@ -299,7 +365,6 @@ if analyze_btn:
                     <div class="result-card-real">
                         <h1 style="color: #10b981; font-size: 3rem; margin: 0;">VERIFIED REAL</h1>
                         <p style="color: #a7f3d0; font-size: 1.2rem;">This article passes authenticity checks.</p>
-                        <h2 style="color: white; margin-top: 1rem;">{confidence_pct}% Confidence</h2>
                     </div>
                     """, unsafe_allow_html=True)
                 else:
@@ -307,9 +372,11 @@ if analyze_btn:
                     <div class="result-card-fake">
                         <h1 style="color: #ef4444; font-size: 3rem; margin: 0;">DETECTED FAKE</h1>
                         <p style="color: #fecaca; font-size: 1.2rem;">High probability of misinformation.</p>
-                        <h2 style="color: white; margin-top: 1rem;">{confidence_pct}% Confidence</h2>
                     </div>
                     """, unsafe_allow_html=True)
+                
+                # Display Plotly Gauge Chart
+                st.plotly_chart(get_gauge_chart(confidence_pct, prediction), use_container_width=True)
             
             with res_col2:
                 st.markdown("### 🧠 NLP Insights")
@@ -323,13 +390,40 @@ if analyze_btn:
                         <span style="color:#94a3b8;">Subjectivity Score:</span>
                         <span style="font-weight:bold;">{round(subjectivity * 100)}%</span>
                     </div>
-                    <div style="margin-top: 1rem;">
-                        <span style="color:#94a3b8; display:block; margin-bottom: 0.5rem;">Credibility Bar:</span>
-                    </div>
                 </div>
                 """, unsafe_allow_html=True)
-                # Streamlit progress bar for confidence
-                st.progress(int(confidence_pct))
+                
+                # Advanced API Integrations Section
+                st.markdown("### 🌐 API Fact-Check Data")
+                
+                if gemini_api_key:
+                    with st.expander("✨ Deep Fact-Check (Gemini LLM)", expanded=True):
+                        with st.spinner("Consulting Gemini AI..."):
+                            gemini_analysis = fact_check_with_gemini(news_text)
+                            st.write(gemini_analysis)
+                else:
+                    st.info("Provide a Gemini API Key in the sidebar for Deep LLM Fact-Checking.")
+                
+                if use_wikipedia:
+                    with st.expander("📚 Wikipedia Cross-Reference", expanded=False):
+                        with st.spinner("Searching Web Context..."):
+                            try:
+                                # Extract simple noun phrases for search
+                                phrases = blob.noun_phrases
+                                if phrases:
+                                    search_term = phrases[0] # Pick the most prominent entity
+                                    st.write(f"**Searching for context on:** {search_term}")
+                                    summary = wikipedia.summary(search_term, sentences=2)
+                                    st.write(summary)
+                                    st.markdown(f"[Read more on Wikipedia](https://en.wikipedia.org/wiki/{search_term.replace(' ', '_')})")
+                                else:
+                                    st.write("Could not extract specific entities to cross-reference.")
+                            except wikipedia.exceptions.DisambiguationError as e:
+                                st.write("Multiple matching topics found. Please be more specific.")
+                            except wikipedia.exceptions.PageError:
+                                st.write("No matching Wikipedia page found for entities in this text.")
+                            except Exception as e:
+                                st.write("Wikipedia search failed or timed out.")
 
 # --- Footer ---
 st.markdown("<br><br><br>", unsafe_allow_html=True)
